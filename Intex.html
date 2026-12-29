@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>War Game</title>
+<style>
+  body{margin:0;background:#1b1b1b;color:#fff;font-family:sans-serif;text-align:center}
+  canvas{display:block;margin:0 auto;max-width:100%;touch-action:none}
+  button{font-size:18px;padding:8px 16px;margin:6px}
+</style>
+</head>
+<body>
+<div id="info">ക്ലിക്ക് = നീങ്ങുക</div>
+<canvas id="c" width="900" height="500"></canvas>
+<button onclick="mode='attack'">Attack (A)</button>
+<button onclick="mode='defend'">Defend (D)</button>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let mode='attack',target=null,bullets=[],parts=[],over=false;
+const soldiers=[];
+
+// seeded random so the map is always the same
+let seed=7;function rnd(){seed=(seed*16807)%2147483647;return seed/2147483647;}
+
+// ---------- static background ----------
+const bg=document.createElement('canvas');bg.width=900;bg.height=500;
+const b=bg.getContext('2d');
+const g=b.createLinearGradient(0,0,0,500);
+g.addColorStop(0,'#5d8f45');g.addColorStop(1,'#3e6b30');
+b.fillStyle=g;b.fillRect(0,0,900,500);
+for(let i=0;i<500;i++){
+  b.fillStyle=rnd()>0.5?'rgba(30,70,20,0.35)':'rgba(140,190,90,0.25)';
+  b.fillRect(rnd()*900,rnd()*500,2+rnd()*3,2+rnd()*3);
+}
+for(let i=0;i<14;i++){ // dirt patches
+  b.fillStyle='rgba(120,90,50,0.25)';
+  b.beginPath();b.ellipse(rnd()*900,rnd()*500,20+rnd()*40,8+rnd()*14,0,0,7);b.fill();
+}
+for(let i=0;i<10;i++){ // rocks
+  const x=rnd()*900,y=rnd()*500,r=5+rnd()*8;
+  b.fillStyle='rgba(0,0,0,0.25)';b.beginPath();b.ellipse(x+3,y+r*0.6,r*1.2,r*0.5,0,0,7);b.fill();
+  b.fillStyle='#8a8a8a';b.beginPath();b.ellipse(x,y,r,r*0.7,0,0,7);b.fill();
+  b.fillStyle='#b5b5b5';b.beginPath();b.ellipse(x-r*0.3,y-r*0.3,r*0.4,r*0.25,0,0,7);b.fill();
+}
+
+// ---------- trees ----------
+const trees=[];
+for(let i=0;i<22;i++){
+  const x=250+rnd()*400, y=30+rnd()*450;
+  trees.push({x:x,y:y,s:0.8+rnd()*0.7,tree:true});
+}
+for(let i=0;i<8;i++){ // trees at the edges
+  trees.push({x:rnd()*900,y:20+rnd()*30,s:1.2,tree:true});
+  trees.push({x:rnd()*900,y:480,s:1.2,tree:true});
+}
+function drawTree(t){
+  const x=t.x,y=t.y,s=t.s;
+  ctx.fillStyle='rgba(0,0,0,0.28)';
+  ctx.beginPath();ctx.ellipse(x+10*s,y+2,24*s,7*s,0,0,7);ctx.fill();
+  ctx.fillStyle='#5b3a1e';ctx.fillRect(x-4*s,y-30*s,8*s,32*s);
+  ctx.fillStyle='#2f6b2a';
+  ctx.beginPath();ctx.arc(x,y-48*s,24*s,0,7);ctx.fill();
+  ctx.fillStyle='#3b8535';
+  ctx.beginPath();ctx.arc(x-9*s,y-42*s,16*s,0,7);ctx.fill();
+  ctx.beginPath();ctx.arc(x+10*s,y-55*s,15*s,0,7);ctx.fill();
+  ctx.fillStyle='#57a84c';
+  ctx.beginPath();ctx.arc(x-8*s,y-58*s,9*s,0,7);ctx.fill();
+}
+
+// ---------- soldiers ----------
+function make(team,i){
+  const x=team==='blue'?80:820;
+  soldiers.push({team,x:x,y:50+i*45,hp:100,cool:0,dir:team==='blue'?1:-1,walk:0,flash:0,fall:0});
+}
+for(let i=0;i<10;i++){make('blue',i);make('red',i);}
+
+function toCanvas(e){
+  const r=cv.getBoundingClientRect();
+  const t=e.touches?e.touches[0]:e;
+  return {x:(t.clientX-r.left)*cv.width/r.width,y:(t.clientY-r.top)*cv.height/r.height};
+}
+cv.addEventListener('mousedown',e=>{target=toCanvas(e);mode='move';});
+cv.addEventListener('touchstart',e=>{target=toCanvas(e);mode='move';});
+addEventListener('keydown',e=>{
+  if(e.key==='a'||e.key==='A')mode='attack';
+  if(e.key==='d'||e.key==='D')mode='defend';
+});
+
+function nearest(s){
+  let best=null,bd=1e9;
+  for(const o of soldiers){
+    if(o.team===s.team||o.hp<=0)continue;
+    const d=Math.hypot(o.x-s.x,o.y-s.y);
+    if(d<bd){bd=d;best=o;}
+  }
+  return {e:best,d:bd};
+}
+
+function blocked(x,y){ // trees block movement a little
+  for(const t of trees){
+    if(Math.abs(t.x-x)<9&&Math.abs(t.y-y)<6)return true;
+  }
+  return false;
+}
+
+function update(){
+  for(const s of soldiers){
+    if(s.hp<=0){if(s.fall<1)s.fall+=0.08;continue;}
+    if(over)continue;
+    const {e,d}=nearest(s);
+    if(!e)continue;
+    s.dir=e.x>s.x?1:-1;
+    let tx=null,ty=null;
+    if(s.team==='red'){
+      if(d>200){tx=e.x;ty=e.y;}
+    }else{
+      if(mode==='move'&&target){
+        if(Math.hypot(target.x-s.x,target.y-s.y)>8){tx=target.x;ty=target.y;}
+      }else if(mode==='attack'&&d>200){tx=e.x;ty=e.y;}
+    }
+    if(tx!==null){
+      const a=Math.atan2(ty-s.y,tx-s.x);
+      const nx=s.x+Math.cos(a)*1.2,ny=s.y+Math.sin(a)*1.2;
+      if(!blocked(nx,ny)){s.x=nx;s.y=ny;}
+      else{s.y+=(Math.random()-0.5)*3;}
+      s.walk+=0.3;
+      if(Math.random()<0.08)parts.push({x:s.x,y:s.y,vx:0,vy:-0.2,life:20,c:'rgba(150,120,80,0.4)',r:3});
+    }
+    s.cool--;if(s.flash>0)s.flash--;
+    if(d<280&&s.cool<=0){
+      s.cool=50+Math.random()*30;s.flash=4;
+      const a=Math.atan2(e.y-s.y,e.x-s.x)+(Math.random()-0.5)*0.25;
+      bullets.push({x:s.x+s.dir*28,y:s.y-24,px:s.x,py:s.y-24,vx:Math.cos(a)*8,vy:Math.sin(a)*8,team:s.team,life:55});
+    }
+  }
+  for(const bl of bullets){
+    bl.px=bl.x;bl.py=bl.y;
+    bl.x+=bl.vx;bl.y+=bl.vy;bl.life--;
+    for(const s of soldiers){
+      if(s.hp>0&&s.team!==bl.team&&Math.abs(s.x-bl.x)<10&&Math.abs(s.y-20-bl.y)<25){
+        s.hp-=25;bl.life=0;
+        for(let k=0;k<6;k++)parts.push({x:bl.x,y:bl.y,vx:(Math.random()-0.5)*3,vy:(Math.random()-0.5)*3,life:18,c:'#c00',r:2});
+      }
+    }
+  }
+  bullets=bullets.filter(x=>x.life>0);
+  for(const p of parts){p.x+=p.vx;p.y+=p.vy;p.life--;}
+  parts=parts.filter(p=>p.life>0);
+
+  const blue=soldiers.filter(s=>s.team==='blue'&&s.hp>0).length;
+  const red=soldiers.filter(s=>s.team==='red'&&s.hp>0).length;
+  if(!over)document.getElementById('info').textContent='നീല: '+blue+'   ചുവപ്പ്: '+red+'   ('+mode+')';
+  if(!over&&(blue===0||red===0)){
+    over=true;
+    document.getElementById('info').textContent=blue>0?'നിങ്ങൾ ജയിച്ചു!':'തോറ്റു!';
+  }
+}
+
+function drawSoldier(s){
+  const col=s.team==='blue'?'#3b8bff':'#ff4040';
+  const x=s.x,y=s.y,d=s.dir,sw=Math.sin(s.walk)*6;
+  // shadow
+  ctx.fillStyle='rgba(0,0,0,0.3)';
+  ctx.beginPath();ctx.ellipse(x,y+1,11,4,0,0,7);ctx.fill();
+  if(s.hp<=0){ // lying down
+    ctx.save();ctx.translate(x,y-3);ctx.rotate(d*Math.PI/2*Math.min(s.fall,1));
+    ctx.translate(-x,-(y-3));
+    ctx.globalAlpha=0.85;
+  }
+  ctx.strokeStyle=col;ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(x,y-30);ctx.lineTo(x,y-10);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(x,y-10);ctx.lineTo(x-5+sw,y);
+  ctx.moveTo(x,y-10);ctx.lineTo(x+5-sw,y);ctx.stroke();
+  ctx.beginPath();ctx.arc(x,y-37,7,0,7);ctx.stroke();
+  ctx.fillStyle='#2e3a2e';
+  ctx.beginPath();ctx.arc(x,y-39,8,Math.PI,0);ctx.fill();
+  ctx.fillRect(x-9,y-40,18,3);
+  ctx.strokeStyle=col;
+  ctx.beginPath();ctx.moveTo(x,y-26);ctx.lineTo(x+d*14,y-24);ctx.stroke();
+  ctx.strokeStyle='#111';ctx.lineWidth=4;
+  ctx.beginPath();ctx.moveTo(x+d*8,y-24);ctx.lineTo(x+d*28,y-24);ctx.stroke();
+  if(s.hp<=0){ctx.restore();return;}
+  if(s.flash>0){ // muzzle flash
+    ctx.fillStyle='#ffd23c';
+    ctx.beginPath();ctx.arc(x+d*32,y-24,5,0,7);ctx.fill();
+    ctx.fillStyle='#fff';
+    ctx.beginPath();ctx.arc(x+d*32,y-24,2,0,7);ctx.fill();
+  }
+  ctx.fillStyle='#000';ctx.fillRect(x-12,y-55,24,4);
+  ctx.fillStyle=s.hp>50?'#0f0':'#fa0';ctx.fillRect(x-12,y-55,24*s.hp/100,4);
+}
+
+function draw(){
+  ctx.drawImage(bg,0,0);
+  if(target&&mode==='move'){
+    ctx.strokeStyle='rgba(255,255,255,0.8)';ctx.lineWidth=2;
+    ctx.beginPath();ctx.ellipse(target.x,target.y,12,6,0,0,7);ctx.stroke();
+  }
+  // dead first, then everything else sorted by y
+  soldiers.filter(s=>s.hp<=0).forEach(drawSoldier);
+  const list=soldiers.filter(s=>s.hp>0).concat(trees);
+  list.sort((a,b)=>a.y-b.y);
+  list.forEach(o=>o.tree?drawTree(o):drawSoldier(o));
+  for(const bl of bullets){
+    ctx.strokeStyle='rgba(255,230,120,0.9)';ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(bl.px,bl.py);ctx.lineTo(bl.x,bl.y);ctx.stroke();
+  }
+  for(const p of parts){
+    ctx.fillStyle=p.c;ctx.globalAlpha=p.life/20;
+    ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,7);ctx.fill();
+  }
+  ctx.globalAlpha=1;
+  if(over){
+    ctx.fillStyle='rgba(0,0,0,0.5)';ctx.fillRect(0,200,900,100);
+    ctx.fillStyle='#fff';ctx.font='bold 40px sans-serif';ctx.textAlign='center';
+    ctx.fillText(document.getElementById('info').textContent,450,262);
+  }
+}
+function loop(){update();draw();requestAnimationFrame(loop);}
+loop();
+</script>
+</body>
+</html>
